@@ -1,0 +1,56 @@
+name: crawl-snapshot
+
+on:
+  schedule:
+    # 每 30 分钟抓一次（UTC），错开整点高峰
+    - cron: '13,43 * * * *'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: crawl-snapshot
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps
+        run: pip install lxml
+
+      - name: Crawl snapshots
+        run: python crawl.py
+
+      - name: Commit snapshot (single-commit, keep repo small)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A data/
+          if git diff --cached --quiet; then
+            echo "no change"
+          else
+            git commit --amend --no-edit --quiet
+            git push --force --quiet origin HEAD:main
+          fi
+
+      - name: Purge jsDelivr cache
+        run: |
+          # 两个 URL 变体都清一次：jsDelivr 对同一路径的 purge 有约 30 分钟节流，
+          # 轮换清两条路径，至少一条能成功，前端就能尽快取到新快照。
+          for f in data/cigar.json data/tobacco.json; do
+            curl -s --max-time 25 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/$f" || true
+            echo
+            curl -s --max-time 25 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}/$f" || true
+            echo
+          done
